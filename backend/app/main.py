@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -36,6 +38,8 @@ from backend.app.modules.review.diff_analyzer import DiffAnalyzer
 from backend.app.modules.review.service import ReviewService
 from backend.app.modules.review.workflows import ReviewWorkflowEngine, WorkflowStep
 from backend.app.modules.vector.service import RepositoryVectorService, create_vector_store
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -325,6 +329,25 @@ def build_knowledge_graph(payload: dict[str, str]) -> dict[str, object]:
         "file_count": graph.file_count,
         "module_count": graph.module_count,
         "files": graph.files,
+        "nodes": [asdict(node) for node in graph.nodes],
+        "edges": [asdict(edge) for edge in graph.edges],
+    }
+
+
+@app.post("/api/v1/knowledge/graph/query")
+def query_knowledge_graph(payload: dict[str, str]) -> dict[str, object]:
+    repository_path = resolve_repository(payload)
+    node_id = payload.get("node_id", "").strip()
+    if not node_id:
+        raise HTTPException(status_code=400, detail="A graph node_id is required.")
+    try:
+        result = app.state.knowledge_service.query(repository_path, node_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=f"Graph node not found: {node_id}") from error
+    return {
+        "node": asdict(result.node),
+        "related_nodes": [asdict(node) for node in result.related_nodes],
+        "edges": [asdict(edge) for edge in result.edges],
     }
 
 
@@ -364,6 +387,9 @@ def build_index(payload: dict[str, str]) -> dict[str, object]:
         "symbol_count": index.symbol_count,
         "indexed_files": index.indexed_files,
         "symbols": index.symbols,
+        "imports": [asdict(reference) for reference in index.imports],
+        "parse_errors": [asdict(error) for error in index.parse_errors],
+        "parsed_files": index.parsed_files,
     }
 
 
@@ -765,30 +791,52 @@ async def github_webhook(
     request: Request,
     x_hub_signature_256: str | None = Header(default=None),
     x_github_delivery: str | None = Header(default=None),
+    x_github_event: str | None = Header(default=None),
 ) -> dict[str, object]:
     """Verify GitHub delivery signatures before processing pull_request events."""
     secret = settings.github_webhook_secret or ""
     if not secret or secret.startswith("replace-with"):
         raise HTTPException(status_code=503, detail="Set GITHUB_WEBHOOK_SECRET before enabling GitHub webhooks.")
     raw_body = await request.body()
+    logger.info(
+        "GitHub webhook received: event=%s delivery=%s content_type=%s body_length=%d",
+        x_github_event,
+        x_github_delivery,
+        request.headers.get("content-type"),
+        len(raw_body),
+    )
     expected_signature = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     if not x_hub_signature_256 or not hmac.compare_digest(expected_signature, x_hub_signature_256):
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature.")
     try:
         payload = json.loads(raw_body)
     except json.JSONDecodeError as error:
+        logger.warning("GitHub webhook validation failed: body is not valid JSON")
         raise HTTPException(status_code=400, detail="Webhook body must be valid JSON.") from error
     if not isinstance(payload, dict):
+        logger.warning("GitHub webhook validation failed: JSON body is not an object")
         raise HTTPException(status_code=400, detail="Webhook body must be a JSON object.")
+    if x_github_event != "pull_request":
+        logger.info(
+            "GitHub webhook ignored: event=%s is not a pull_request event",
+            x_github_event,
+        )
+        return {
+            "status": "ignored",
+            "message": f"GitHub event '{x_github_event}' is not a pull_request event.",
+        }
     pull_request = payload.get("pull_request")
     repository = payload.get("repository")
     installation = payload.get("installation")
     if not isinstance(pull_request, dict) or not isinstance(repository, dict):
+        logger.warning("GitHub webhook validation failed: pull_request or repository is missing")
         raise HTTPException(status_code=400, detail="Expected a GitHub pull_request webhook payload.")
     if not isinstance(installation, dict):
+        logger.warning("GitHub webhook validation failed: installation is missing")
         raise HTTPException(status_code=400, detail="GitHub webhook is missing installation information.")
     installation_id = installation.get("id")
     if not installation_id:
+        logger.warning("GitHub webhook validation failed: installation ID is missing")
         raise HTTPException(status_code=400, detail="GitHub webhook installation ID is missing.")
     action = str(payload.get("action", ""))
     if action not in {"opened", "reopened", "synchronize", "closed"}:

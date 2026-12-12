@@ -13,7 +13,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-
   redis:
     image: redis:7-alpine
     container_name: codexguardian-redis
@@ -22,7 +21,6 @@ services:
     command: redis-server --appendonly yes
     volumes:
       - codexguardian_redis_data:/data
-
 volumes:
   codexguardian_postgres_data:
   codexguardian_redis_data:

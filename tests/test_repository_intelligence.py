@@ -1,15 +1,15 @@
+import hashlib
+import hmac
+import json
 import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
-
 from backend.app.main import app
-
-
+from backend.app.core.settings import settings
+import backend.app.main as main_module
 client = TestClient(app)
-
-
 def _init_git_repo(repo_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=repo_path, check=True, capture_output=True, text=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo_path, check=True, capture_output=True, text=True)
@@ -70,6 +70,79 @@ def test_github_webhook_alias_route_is_registered() -> None:
         headers={"X-Hub-Signature-256": "sha256=invalid"},
     )
     assert response.status_code != 404
+
+
+def _signed_webhook(payload: object, *, event: str, signature_secret: str | None = None):
+    raw_body = json.dumps(payload).encode("utf-8")
+    secret = signature_secret or settings.github_webhook_secret or ""
+    signature = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return client.post(
+        "/api/v1/github/webhook",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": signature,
+            "X-GitHub-Event": event,
+            "X-GitHub-Delivery": "test-delivery",
+        },
+    )
+
+
+def test_non_pull_request_event_is_ignored_before_payload_validation() -> None:
+    response = _signed_webhook({"action": "ping"}, event="push")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ignored",
+        "message": "GitHub event 'push' is not a pull_request event.",
+    }
+
+
+def test_valid_pull_request_event_reaches_review_processing(monkeypatch) -> None:
+    processed: list[dict[str, object]] = []
+
+    def fake_review(payload: dict[str, object]) -> dict[str, object]:
+        processed.append(payload)
+        return {"status": "review-complete"}
+
+    monkeypatch.setattr(main_module, "run_pull_request_agent", fake_review)
+    monkeypatch.setattr(
+        app.state.review_idempotency_store,
+        "claim",
+        lambda _key: True,
+    )
+    response = _signed_webhook(
+        {
+            "action": "opened",
+            "pull_request": {"number": 1, "base": {"sha": "base"}, "head": {"sha": "head"}},
+            "repository": {"clone_url": "https://github.com/example/repo", "full_name": "example/repo"},
+            "installation": {"id": 123},
+        },
+        event="pull_request",
+    )
+
+    assert response.status_code == 200
+    assert processed[0]["pull_request_number"] == 1
+
+
+def test_invalid_pull_request_payload_returns_400() -> None:
+    response = _signed_webhook({"action": "opened"}, event="pull_request")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Expected a GitHub pull_request webhook payload."
+
+
+def test_invalid_webhook_signature_returns_401() -> None:
+    response = client.post(
+        "/api/v1/github/webhook",
+        json={"action": "ping"},
+        headers={
+            "X-GitHub-Event": "push",
+            "X-Hub-Signature-256": "sha256=invalid",
+        },
+    )
+
+    assert response.status_code == 401
 
 
 def test_github_oauth_callback_route_is_registered(monkeypatch) -> None:

@@ -9,20 +9,24 @@ CodexGuardian is a modular-monolith platform for repository intelligence, diff-b
 - Repository knowledge graph builder
 - Lightweight workflow engine and domain-event foundation
 - Persistence boundary for review records
-- Indexing and AST-style symbol extraction for Python repositories
+- AST-based Python symbol and import extraction with per-file syntax-error reporting
+- Repository graph nodes and relationships for files, modules, symbols, and imports
 - Embeddings-based retrieval layer for repository context
 - Retrieval-aware AI review agent that can incorporate relevant context into its rationale
 - ADR and roadmap documentation
 
-## Architecture direction
+## Development priorities
 
-The next evolution is to move from a simple review scaffold toward an autonomous software-engineering platform.
+The roadmap preserves these priorities, in order, as CodexGuardian grows from a review platform into an autonomous software-engineering platform:
 
-- Each domain module should follow a consistent structure: api, application, domain, infrastructure, workflows, events, dto, services, and tests.
-- Repository intelligence should become the core subsystem: clone -> checkout -> git diff -> AST/CFG/DFG/call graph/dependency graph -> knowledge graph -> embeddings -> repository memory.
-- Repository memory should capture architecture, coding standards, domain concepts, API contracts, naming conventions, historical bugs, past reviews, developer feedback, and known false positives.
-- The review experience should evolve from a single AI review step into a review engine pipeline: planner -> retriever -> context builder -> agent coordinator -> consensus -> confidence -> comment generation.
-- The platform should add a policy engine, confidence engine, risk engine, persisted event sourcing, and a vendor-independent LLM provider abstraction.
+1. **Repository Intelligence Engine** — Build AST, CFG, DFG, call graphs, dependency graphs, and knowledge graphs.
+2. **Repository Memory** — Capture architecture, coding conventions, API contracts, historical bugs, developer feedback, and embeddings.
+3. **Advanced Review Engine** — Evolve review into a planner -> retriever -> context builder -> agent coordinator -> consensus -> confidence -> comment generation pipeline.
+4. **Engineering Intelligence** — Add policy, risk, and confidence engines.
+5. **Autonomous Engineering** — Eventually extend beyond PR reviews to suggesting fixes, generating patches, running tests, and validating changes.
+6. **Production Readiness** — Add event sourcing, asynchronous workers, scalable indexing, and vendor-independent LLM integration.
+
+Each domain module should follow a consistent structure: api, application, domain, infrastructure, workflows, events, dto, services, and tests.
 
 ## Project layout
 
@@ -65,9 +69,7 @@ The PostgreSQL service uses the pgvector image and stores one 384-dimension vect
 To connect GitHub, create a GitHub App with repository read access and pull-request webhooks, then set `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and a long random `GITHUB_WEBHOOK_SECRET` in the root `.env`. Point the GitHub App webhook URL at `https://YOUR_PUBLIC_DOMAIN/api/v1/webhooks/github`, subscribe to **Pull requests**, and use the same webhook secret. The endpoint verifies GitHub's `X-Hub-Signature-256` before it accepts a delivery. Check `/api/v1/github/connection` to confirm that GitHub configuration is present.
 
 ## Run the application
-
 From the project root:
-
 - `python -m uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000`
 
 Or on Windows, run:
@@ -100,6 +102,7 @@ Set `REVIEW_BACKGROUND_ENABLED=true` only when a worker-capable deployment is re
 - `POST /api/v1/review/diff`
 - `POST /api/v1/review/ai`
 - `POST /api/v1/knowledge/graph`
+- `POST /api/v1/knowledge/graph/query`
 - `POST /api/v1/indexing/build`
 - `POST /api/v1/rag/retrieve`
 
